@@ -1,0 +1,130 @@
+# Price path recorder. Read-only market data: no wallet, no orders, no transactions.
+# Output: a separate SQLite database (data/pathlog.db).
+
+[recorder]
+database = "data/pathlog.db"
+tick_seconds = 0.25
+fast_seconds = 1.0          # pool reserves while the pool is active
+idle_seconds = 5.0          # pool reserves after idle_after_seconds without change
+idle_after_seconds = 30
+slow_seconds = 10.0         # creator and largest holder token accounts
+screen_seconds = 10.0       # all new Pump.fun curves, before promotion
+batch_size = 100            # getMultipleAccounts accounts per call (1 credit)
+max_tracks = 300            # tracked tokens, excluding screening
+max_parallel_polls = 4
+holders = 5                 # largest token accounts per pool token
+sol_price_seconds = 30
+priority_fee_seconds = 60
+stall_seconds = 60          # no discovery message: reconnect
+sample_seed = "pathlog-v1"
+
+[budget]
+helius_rps = 10             # Developer plan: 50 RPC/s
+jupiter_rps = 6             # Developer plan: 10 req/s shared by all Jupiter calls
+helius_day_credits = 500000 # rolling 24 hours. Plan: 10M/month. Run 5 ~230k/day, 18k/h in spam hours; the cap is
+                            # insurance: at 90% no token of any cohort is admitted, graduated pools included
+jupiter_day_credits = 450000
+soft_percent = 90           # stop admitting new tokens above this share
+
+[quotes]
+position_usdc = 10          # the modeled position whose exit is quoted along the path
+entry_sizes_usdc = [10, 50, 250]
+path_seconds = 10           # Jupiter-only venues
+calibration_seconds = 60    # reserve-decoded venues: model vs Jupiter
+late_seconds = 5            # a quote later than this is recorded as missed
+entry_retries = 4
+entry_retry_seconds = 15
+new_token_delay_seconds = 3 # pilot: first quotes within ~1.6 s of creation failed (HTTP 400)
+failing_sell_after = 3      # run 2: 127 of 131 tracks never recovered after a rejected sell
+failing_sell_seconds = 300  # sparse probe after that; reserves keep being polled
+
+[model]                     # assumptions for reports only; calibrated against Jupiter
+pump_curve_fee_bps = 125
+pumpswap_fee_bps = 30
+pumpswap_graduated_fee_bps = 125  # run 3: implied by Jupiter on graduated pools with the decoded virtual reserve
+cpmm_fee_bps = 25
+
+# Cohorts are checked in order. A discovery event joins the first cohort whose
+# kinds/protocols match and whose deterministic hash sample includes the mint.
+# Every decision is logged, including tokens that were not sampled.
+[[cohort]]
+name = "graduated"
+kinds = ["MIGRATION"]
+protocols = ["Pump.fun"]
+sample = 1.0
+method = "reserves"
+seconds = 1800
+calibration_seconds = 20    # graduated pools: part of them (flag 1) is not modelled yet; Jupiter is the reference
+max = 40
+
+[[cohort]]
+name = "curve_sample"
+kinds = ["TOKEN_CREATED"]
+protocols = ["Pump.fun"]
+sample = 0.02
+method = "reserves"
+seconds = 1800
+max = 150                   # run 5: 72 control samples lost to this cap in one spam hour (was 70)
+calibration_seconds = 300   # curve model matched Jupiter at 0.00% on 6000+ quotes
+
+[[cohort]]
+name = "curve_screen"
+kinds = ["TOKEN_CREATED"]
+protocols = ["Pump.fun"]
+sample = 1.0
+method = "screen"
+seconds = 1800              # screening window; run 2: 7 of 46 graduations climbed after 10 min
+promote_sol = 20            # tokens bought equal to 20 SOL on a standard curve (quote-independent)
+promoted_seconds = 1800
+calibration_seconds = 300   # curve model matched Jupiter at 0.00% on 6000+ quotes
+max = 2500                  # screened curves (1 account each). Run 5 evening: 4.8k/h without spam, 27% dropped at 1500
+max_promoted = 200          # run 3: ~200 promotions per hour in the evening, 96 concurrent after 49 min
+
+[[cohort]]
+name = "cpmm"
+kinds = ["POOL_CREATED"]
+protocols = ["Raydium CPMM"]
+sample = 1.0
+method = "reserves"
+seconds = 1800
+max = 25                    # replay peak 14
+
+[[cohort]]
+name = "pumpswap_other"
+kinds = ["POOL_CREATED"]
+protocols = ["PumpSwap"]
+sample = 0.1
+method = "reserves"
+seconds = 1800
+max = 30                    # replay peak at the old cap of 15
+
+[[cohort]]
+name = "meteora_sample"
+kinds = ["MIGRATION", "POOL_CREATED"]
+protocols = ["Meteora DBC", "Meteora DAMM v2"]
+sample = 0.05
+method = "quotes"
+seconds = 1800
+max = 15
+
+# Pilot: short tracks so that complete paths exist within the run.
+[pilot]
+duration_seconds = 900
+track_seconds = 300
+screen_seconds = 240
+max_scale = 0.25
+helius_day_credits = 40000
+jupiter_day_credits = 20000
+
+# Measured discovery arrivals per day, 11-14 Dec 2026 observer sessions (9.7 h).
+# Used only by --plan.
+[rates]
+"TOKEN_CREATED/Pump.fun" = 52200
+"MIGRATION/Pump.fun" = 850
+"POOL_CREATED/PumpSwap" = 3865
+"POOL_CREATED/Raydium CPMM" = 235
+"POOL_CREATED/Raydium CLMM" = 15
+"CURVE_CREATED/Meteora DBC" = 2196
+"MIGRATION/Meteora DBC" = 1755
+"POOL_CREATED/Meteora DAMM v2" = 2924
+promote_share = 0.055       # share of new curves reaching promote_sol (run 2: ~105 per hour)
